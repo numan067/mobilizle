@@ -23,6 +23,22 @@ import { STAGE_BACKDROP_IMG } from '../data/channels';
 import { getCurrentAndNextProgram } from '../utils/m3uParser';
 import { ChannelMark } from './ChannelMark';
 
+let proxyCheckPromise: Promise<boolean> | null = null;
+function detectProxyAvailable(): Promise<boolean> {
+  if (!proxyCheckPromise) {
+    proxyCheckPromise = fetch('/api/health', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return false;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return false;
+        const data = (await res.json()) as { ok?: boolean };
+        return Boolean(data?.ok);
+      })
+      .catch(() => false);
+  }
+  return proxyCheckPromise;
+}
+
 interface HlsPlayerProps {
   channel: Channel;
   isFavorite: boolean;
@@ -63,8 +79,23 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
   const [streamState, setStreamState] = useState<StreamState>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
-  const [useProxy, setUseProxy] = useState<boolean>(Boolean(channel.preferProxy));
+  const [proxyAvailable, setProxyAvailable] = useState<boolean>(false);
+  const [useProxy, setUseProxy] = useState<boolean>(false);
   const [retryToken, setRetryToken] = useState<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    detectProxyAvailable().then((ok) => {
+      if (!active) return;
+      setProxyAvailable(ok);
+      if (ok && channel.preferProxy) {
+        setUseProxy(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [channel.preferProxy]);
 
   const [isMuted, setIsMuted] = useState<boolean>(mutedByDefault);
   const [volume, setVolume] = useState<number>(() => {
@@ -89,13 +120,13 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
 
   // Sync proxy reset when channel changes
   useEffect(() => {
-    setUseProxy(Boolean(channel.preferProxy));
+    setUseProxy(proxyAvailable && Boolean(channel.preferProxy));
     setErrorMessage('');
     setLevels([]);
     setSelectedLevel(-1);
     setActiveResolution(channel.resolution);
     setShowQualityMenu(false);
-  }, [channel.id, channel.preferProxy, channel.resolution]);
+  }, [channel.id, channel.preferProxy, channel.resolution, proxyAvailable]);
 
   // Sync audio focus in multiview
   useEffect(() => {
@@ -139,7 +170,8 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     setStreamState('loading');
     setErrorMessage('');
 
-    const sourceUrl = useProxy
+    const effectiveProxy = useProxy && proxyAvailable;
+    const sourceUrl = effectiveProxy
       ? `/api/proxy?url=${encodeURIComponent(channel.streamUrl)}`
       : channel.streamUrl;
 
@@ -227,7 +259,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (cancelled || !data.fatal) return;
 
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !useProxy) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && proxyAvailable && !useProxy) {
           // Automatic CORS/network fallback to our server-side HLS proxy
           hls.destroy();
           hlsRef.current = null;
@@ -244,8 +276,8 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         hlsRef.current = null;
         setStreamState('error');
         setErrorMessage(
-          useProxy
-            ? 'Yayın kaynağı şu anda yanıt vermiyor veya bölgesel erişim kısıtlaması bulunuyor.'
+          useProxy || !proxyAvailable
+            ? 'Yayın kaynağı şu anda yanıt vermiyor veya geçici erişim kısıtlaması bulunuyor.'
             : 'Yayın doğrudan açılamadı. Proxy bağlantısı ile tekrar deneyebilirsiniz.'
         );
       });
@@ -264,7 +296,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       };
       video.onerror = () => {
         if (cancelled) return;
-        if (!useProxy) {
+        if (proxyAvailable && !useProxy) {
           setUseProxy(true);
         } else {
           setStreamState('error');
@@ -283,7 +315,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [channel.streamUrl, useProxy, retryToken]);
+  }, [channel.streamUrl, useProxy, proxyAvailable, retryToken]);
 
   // Listen for native fullscreen state changes
   useEffect(() => {
@@ -499,16 +531,18 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
                 <RefreshCw className="w-3.5 h-3.5" />
                 Tekrar Dene
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUseProxy((p) => !p);
-                  setRetryToken((t) => t + 1);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white/90 bg-white/10 hover:bg-white/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {useProxy ? 'Doğrudan Bağlan' : 'Proxy ile Dene'}
-              </button>
+              {proxyAvailable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseProxy((p) => !p);
+                    setRetryToken((t) => t + 1);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white/90 bg-white/10 hover:bg-white/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {useProxy ? 'Doğrudan Bağlan' : 'Proxy ile Dene'}
+                </button>
+              )}
               {onNextChannel && (
                 <button
                   type="button"
@@ -724,7 +758,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
             )}
 
             {/* Direct/Proxy switch */}
-            {!compact && (
+            {!compact && proxyAvailable && (
               <button
                 type="button"
                 onClick={() => {

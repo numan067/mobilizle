@@ -47,7 +47,7 @@ export function App() {
     readStorage<Channel[]>(STORAGE_KEYS.customChannels, [])
   );
   const [favorites, setFavorites] = useState<string[]>(() =>
-    readStorage<string[]>(STORAGE_KEYS.favorites, ['trt-1', 'atv', 'kanal-d', 'trt-haber'])
+    readStorage<string[]>(STORAGE_KEYS.favorites, ['trt-1', 'atv', 'now-tv', 'show-tv', 'trt-haber'])
   );
   const [activeChannelId, setActiveChannelId] = useState<string>(() =>
     readStorage<string>(STORAGE_KEYS.lastChannelId, 'trt-1') || 'trt-1'
@@ -124,7 +124,11 @@ export function App() {
         });
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch {
+          setMemberProfile(null);
+        }
       }
     );
     return unsubscribe;
@@ -166,7 +170,11 @@ export function App() {
         setMemberChannels(items);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'memberChannels');
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'memberChannels');
+        } catch {
+          setMemberChannels([]);
+        }
       }
     );
     return unsubscribe;

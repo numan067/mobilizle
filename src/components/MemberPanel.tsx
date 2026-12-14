@@ -15,7 +15,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { signInWithPopup, signOut } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -138,7 +138,14 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
         setAllMembers(rows);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'members');
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'members');
+        } catch {
+          setFormNotice({
+            type: 'error',
+            text: 'Üye listesine erişilemedi. Firebase Firestore kurallarının (firestore.rules) yayınlandığından emin olun.',
+          });
+        }
       }
     );
     return unsubscribe;
@@ -152,8 +159,31 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Giriş yapılamadı.';
-      setFormNotice({ type: 'error', text: msg });
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          setFormNotice({
+            type: 'error',
+            text: 'Tarayıcı giriş penceresini engelledi. Lütfen açılır pencerelere izin verip tekrar deneyin.',
+          });
+        }
+      } else if (code === 'auth/unauthorized-domain') {
+        setFormNotice({
+          type: 'error',
+          text: 'Bu alan adı Firebase Authentication yetkili alan adlarında ekli değil.',
+        });
+      } else if (code === 'auth/operation-not-allowed') {
+        setFormNotice({
+          type: 'error',
+          text: 'Firebase Authentication üzerinde Google ile giriş henüz etkinleştirilmemiş.',
+        });
+      } else if (code !== 'auth/popup-closed-by-user') {
+        const msg = err instanceof Error ? err.message : 'Giriş yapılamadı.';
+        setFormNotice({ type: 'error', text: msg });
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -212,11 +242,18 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
         });
       }
     } catch (error) {
-      handleFirestoreError(
-        error,
-        memberProfile ? OperationType.UPDATE : OperationType.CREATE,
-        memberPath
-      );
+      try {
+        handleFirestoreError(
+          error,
+          memberProfile ? OperationType.UPDATE : OperationType.CREATE,
+          memberPath
+        );
+      } catch {
+        setFormNotice({
+          type: 'error',
+          text: 'Kayıt kaydedilemedi. Firebase Firestore kurallarının yayınlandığını kontrol edin.',
+        });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -232,7 +269,11 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `members/${targetUid}`);
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `members/${targetUid}`);
+      } catch {
+        setFormNotice({ type: 'error', text: 'Üye durumu güncellenemedi (yetki hatası).' });
+      }
     }
   };
 
@@ -240,7 +281,11 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
     try {
       await deleteDoc(doc(db, 'members', targetUid));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `members/${targetUid}`);
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `members/${targetUid}`);
+      } catch {
+        setFormNotice({ type: 'error', text: 'Üye kaydı silinemedi (yetki hatası).' });
+      }
     }
   };
 
@@ -288,7 +333,11 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
       setNewChProxy(false);
       setFormNotice({ type: 'success', text: `${name} onaylı üye kanal listesine eklendi.` });
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `memberChannels/${id}`);
+      try {
+        handleFirestoreError(error, OperationType.CREATE, `memberChannels/${id}`);
+      } catch {
+        setFormNotice({ type: 'error', text: 'Özel yayın eklenemedi (Firestore yetki hatası).' });
+      }
     } finally {
       setAddingChannel(false);
     }
@@ -298,7 +347,11 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
     try {
       await deleteDoc(doc(db, 'memberChannels', channelId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `memberChannels/${channelId}`);
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `memberChannels/${channelId}`);
+      } catch {
+        setFormNotice({ type: 'error', text: 'Özel yayın silinemedi (Firestore yetki hatası).' });
+      }
     }
   };
 
