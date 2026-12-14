@@ -24,11 +24,10 @@ jobs:
       - name: Build application
         run: npm run build
 
-      - name: Deploy Hosting and Firestore Rules to mobilizle
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MOBILIZLE }}
-        run: |
-          echo "$FIREBASE_SERVICE_ACCOUNT" > /tmp/firebase-sa.json
-          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/firebase-sa.json
-          npx --yes firebase-tools deploy --only hosting,firestore --project mobilizle
-          rm -f /tmp/firebase-sa.json
+      - name: Deploy Hosting to mobilizle.web.app
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MOBILIZLE }}
+          channelId: live
+          projectId: mobilizle
