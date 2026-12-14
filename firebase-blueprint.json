@@ -1,0 +1,177 @@
+{
+  "entities": {
+    "Member": {
+      "title": "Member",
+      "description": "Registered user membership profile requiring admin approval before accessing member-only broadcasts.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Member given name."
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Member family name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Member email address."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Approval state controlled by admins."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member", "admin"],
+          "description": "Access role; self-registration is strictly restricted to member."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial registration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["uid", "firstName", "lastName", "email", "status", "role", "createdAt", "updatedAt"]
+    },
+    "MemberChannel": {
+      "title": "MemberChannel",
+      "description": "Exclusive live broadcast stream available only to approved members and admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique channel identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Channel display title."
+        },
+        "shortCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8,
+          "description": "Short broadcast station monogram."
+        },
+        "streamUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 1000,
+          "pattern": "^https?://.+",
+          "description": "Authorized HLS (.m3u8) or MP4 stream URL."
+        },
+        "broadcaster": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Broadcaster label."
+        },
+        "resolution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Video quality label such as 1080p or HD."
+        },
+        "preferProxy": {
+          "type": "boolean",
+          "description": "Whether playback should route through /api/proxy."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who created this channel."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "shortCode",
+        "streamUrl",
+        "broadcaster",
+        "resolution",
+        "preferProxy",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted admin registry entry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the admin."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Admin email address."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin privilege was granted."
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "User membership applications and approval statuses keyed by Auth UID."
+    },
+    "/memberChannels/{channelId}": {
+      "schema": { "$ref": "#/entities/MemberChannel" },
+      "description": "Exclusive live channels accessible only to approved members and admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin authorization registry."
+    }
+  }
+}

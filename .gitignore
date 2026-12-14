@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.*.local
+firebase-applet-config.json
+public/assets/aistudio/
+.DS_Store
+*.log

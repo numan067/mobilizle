@@ -1,0 +1,188 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'numan067@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedMember() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidMember(data) {
+      return data.keys().hasAll([
+          'uid', 'firstName', 'lastName', 'email', 'status', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'firstName', 'lastName', 'email', 'status', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60 &&
+        data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.role in ['member', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemberChannel(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'shortCode', 'streamUrl', 'broadcaster', 'resolution',
+          'preferProxy', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'shortCode', 'streamUrl', 'broadcaster', 'resolution',
+          'preferProxy', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.shortCode is string && data.shortCode.size() >= 1 && data.shortCode.size() <= 8 &&
+        data.streamUrl is string && data.streamUrl.size() >= 8 && data.streamUrl.size() <= 1000 &&
+        data.streamUrl.matches('^https?://.+') &&
+        data.broadcaster is string && data.broadcaster.size() >= 1 && data.broadcaster.size() <= 80 &&
+        data.resolution is string && data.resolution.size() >= 1 && data.resolution.size() <= 16 &&
+        data.preferProxy is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection: /members/{memberId} ---
+    match /members/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) && (isOwner(memberId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(memberId) &&
+        isValidMember(incoming()) &&
+        memberId == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().status == 'pending' && incoming().role == 'member') ||
+          (isAdmin() && incoming().status == 'approved' && incoming().role == 'admin')
+        );
+
+      allow update: if isVerified() &&
+        isValidId(memberId) &&
+        isValidMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            isOwner(memberId) &&
+            existing().status != 'rejected' &&
+            incoming().status == existing().status &&
+            incoming().role == existing().role &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    // --- Collection: /memberChannels/{channelId} ---
+    match /memberChannels/{channelId} {
+      allow get: if isVerified() && isValidId(channelId) && (isAdmin() || isApprovedMember());
+      allow list: if isVerified() && (isAdmin() || isApprovedMember());
+
+      allow create: if isVerified() &&
+        isValidId(channelId) &&
+        isValidMemberChannel(incoming()) &&
+        incoming().id == channelId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(channelId) &&
+        isValidMemberChannel(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'shortCode', 'streamUrl', 'broadcaster', 'resolution', 'preferProxy', 'updatedAt'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    // --- Collection: /admins/{adminUid} ---
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(adminUid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().uid == adminUid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+  }
+}
