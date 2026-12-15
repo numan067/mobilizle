@@ -36,6 +36,7 @@ import {
   OperationType,
 } from '../firebase';
 import type { Channel } from '../types/tv';
+import mobilizleMark from '../assets/images/mobilizle-mark.png';
 
 export interface MemberProfile {
   uid: string;
@@ -378,8 +379,13 @@ export const MemberPanel: React.FC<MemberPanelProps> = ({
       >
         {/* Header */}
         <div className="h-14 px-5 border-b border-white/[0.08] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="font-display text-base font-semibold text-white">Panel</span>
+          <div className="flex items-center gap-2.5">
+            <img
+              src={mobilizleMark}
+              alt="Mobilizle TV logosu"
+              className="w-6 h-6 rounded-md bg-white p-0.5 object-contain shrink-0"
+            />
+            <span className="font-display text-base font-semibold text-white">Mobilizle</span>
             {isAdmin && (
               <span className="text-[11px] text-emerald-400 font-mono-tabular">· Yönetici</span>
             )}

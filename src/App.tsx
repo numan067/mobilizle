@@ -10,6 +10,7 @@ import { HlsPlayer } from './components/HlsPlayer';
 import { ChannelDropdown } from './components/ChannelDropdown';
 import { MemberPanel, type MemberProfile } from './components/MemberPanel';
 import { ImportModal } from './components/ImportModal';
+import mobilizleMark from './assets/images/mobilizle-mark.png';
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -59,6 +60,7 @@ export function App() {
   const [openDropdown, setOpenDropdown] = useState<'kanallar' | 'favoriler' | null>(null);
   const [panelOpen, setPanelOpen] = useState<boolean>(false);
   const [importOpen, setImportOpen] = useState<boolean>(false);
+  const [playbackStarted, setPlaybackStarted] = useState<boolean>(false);
 
   // Live clock for subtle channel broadcast flow bar
   const [now, setNow] = useState<Date>(() => new Date());
@@ -238,11 +240,16 @@ export function App() {
     [channels, secondaryChannelId, activeChannel.id]
   );
 
+  const selectAndPlayChannel = (channelId: string) => {
+    setActiveChannelId(channelId);
+    setPlaybackStarted(true);
+  };
+
   const handlePrevNext = (direction: -1 | 1) => {
     const idx = channels.findIndex((c) => c.id === activeChannel.id);
     if (idx === -1) return;
     const nextIdx = (idx + direction + channels.length) % channels.length;
-    setActiveChannelId(channels[nextIdx].id);
+    selectAndPlayChannel(channels[nextIdx].id);
   };
 
   const toggleFavorite = (channelId: string) => {
@@ -258,7 +265,7 @@ export function App() {
       return [...prev, ...fresh];
     });
     if (autoPlayFirst && newItems[0]) {
-      setActiveChannelId(newItems[0].id);
+      selectAndPlayChannel(newItems[0].id);
     }
   };
 
@@ -269,10 +276,17 @@ export function App() {
       {/* Compact 3-Zone Top Bar — Zero Scrolling */}
       <header className="h-14 shrink-0 z-30 bg-[#08090C] border-b border-white/[0.08]">
         <div className="h-full max-w-[1440px] mx-auto px-4 sm:px-6 flex items-center justify-between gap-6">
-          {/* Zone 1: Brand Wordmark */}
-          <span className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 select-none">
-            Mobilizle TV
-          </span>
+          {/* Zone 1: Brand Logo & Wordmark */}
+          <div className="flex items-center gap-2.5 shrink-0 select-none">
+            <img
+              src={mobilizleMark}
+              alt="Mobilizle TV logosu"
+              className="w-8 h-8 rounded-lg bg-white p-0.5 object-contain shrink-0"
+            />
+            <span className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap">
+              Mobilizle TV
+            </span>
+          </div>
 
           {/* Zone 2: Excel-Style Downward Dropdowns (No popup, no separate screen) */}
           <nav aria-label="Kanal seçimi" className="flex items-center gap-6">
@@ -286,7 +300,7 @@ export function App() {
                 setOpenDropdown((prev) => (prev === 'kanallar' ? null : 'kanallar'))
               }
               onClose={() => setOpenDropdown(null)}
-              onSelectChannel={(ch) => setActiveChannelId(ch.id)}
+              onSelectChannel={(ch) => selectAndPlayChannel(ch.id)}
               onToggleFavorite={toggleFavorite}
             />
 
@@ -301,7 +315,7 @@ export function App() {
                 setOpenDropdown((prev) => (prev === 'favoriler' ? null : 'favoriler'))
               }
               onClose={() => setOpenDropdown(null)}
-              onSelectChannel={(ch) => setActiveChannelId(ch.id)}
+              onSelectChannel={(ch) => selectAndPlayChannel(ch.id)}
               onToggleFavorite={toggleFavorite}
             />
           </nav>
@@ -324,9 +338,14 @@ export function App() {
       </header>
 
       {/* Main Viewport Stage — Locked to Remaining Height (Zero Page Scroll) */}
-      <main className="flex-1 min-h-0 w-full max-w-[1440px] mx-auto px-3 sm:px-6 pt-3 pb-2.5 flex flex-col overflow-hidden">
+      <main className="flex-1 min-h-0 w-full max-w-[1440px] mx-auto px-3 sm:px-6 pt-2.5 pb-2.5 flex flex-col overflow-hidden">
+        {/* Subtle Upper Site Description Strip */}
+        <p className="shrink-0 text-center text-[11px] sm:text-xs text-white/50 pb-2 mb-1 border-b border-white/[0.06] truncate">
+          Mobilizle TV — Türkiye’nin canlı televizyon kanallarını tek ekranda, kesintisiz ve sade arayüzle izleyin.
+        </p>
+
         {multiviewActive ? (
-          <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
             <div className="shrink-0 flex items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-white/65">
                 <span className="font-medium text-white">Çoklu Ekran</span>
@@ -361,6 +380,8 @@ export function App() {
                 channel={activeChannel}
                 isFavorite={favorites.includes(activeChannel.id)}
                 onToggleFavorite={toggleFavorite}
+                autoPlay={playbackStarted}
+                onPlaybackStart={() => setPlaybackStarted(true)}
                 compact
                 slotLabel="Ekran 1"
                 isAudioFocused={audioFocusSlot === 1}
@@ -370,6 +391,8 @@ export function App() {
                 channel={secondaryChannel}
                 isFavorite={favorites.includes(secondaryChannel.id)}
                 onToggleFavorite={toggleFavorite}
+                autoPlay={playbackStarted}
+                onPlaybackStart={() => setPlaybackStarted(true)}
                 compact
                 mutedByDefault
                 slotLabel="Ekran 2"
@@ -384,6 +407,8 @@ export function App() {
               channel={activeChannel}
               isFavorite={favorites.includes(activeChannel.id)}
               onToggleFavorite={toggleFavorite}
+              autoPlay={playbackStarted}
+              onPlaybackStart={() => setPlaybackStarted(true)}
               onPrevChannel={() => handlePrevNext(-1)}
               onNextChannel={() => handlePrevNext(1)}
               multiviewActive={multiviewActive}
@@ -441,7 +466,7 @@ export function App() {
         memberProfile={memberProfile}
         isAdmin={isAdmin}
         memberChannels={memberChannels}
-        onSelectChannel={(ch) => setActiveChannelId(ch.id)}
+        onSelectChannel={(ch) => selectAndPlayChannel(ch.id)}
         onOpenImportModal={() => setImportOpen(true)}
       />
 

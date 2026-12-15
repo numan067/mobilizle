@@ -12,15 +12,12 @@ import {
   SkipForward,
   RefreshCw,
   SlidersHorizontal,
-  Radio,
   Columns2,
-  RectangleHorizontal,
   ShieldAlert,
   Star,
 } from 'lucide-react';
 import type { Channel, QualityLevel, StreamState } from '../types/tv';
 import { STAGE_BACKDROP_IMG } from '../data/channels';
-import { getCurrentAndNextProgram } from '../utils/m3uParser';
 import { ChannelMark } from './ChannelMark';
 
 let proxyCheckPromise: Promise<boolean> | null = null;
@@ -39,14 +36,49 @@ function detectProxyAvailable(): Promise<boolean> {
   return proxyCheckPromise;
 }
 
+type OrientationWithLock = ScreenOrientation & {
+  lock?: (orientation: string) => Promise<void>;
+  unlock?: () => void;
+};
+
+type WebkitFullscreenElement = HTMLDivElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type WebkitVideoElement = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void;
+};
+
+function lockLandscapeOrientation() {
+  try {
+    const orientation = window.screen?.orientation as OrientationWithLock | undefined;
+    if (orientation?.lock) {
+      orientation.lock('landscape').catch(() => undefined);
+    }
+  } catch {
+    // Ignore on browsers that do not support orientation lock
+  }
+}
+
+function unlockScreenOrientation() {
+  try {
+    const orientation = window.screen?.orientation as OrientationWithLock | undefined;
+    if (orientation?.unlock) {
+      orientation.unlock();
+    }
+  } catch {
+    // Ignore on unsupported browsers
+  }
+}
+
 interface HlsPlayerProps {
   channel: Channel;
   isFavorite: boolean;
   onToggleFavorite: (channelId: string) => void;
+  autoPlay?: boolean;
+  onPlaybackStart?: () => void;
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
-  theaterMode?: boolean;
-  onToggleTheater?: () => void;
   multiviewActive?: boolean;
   onToggleMultiview?: () => void;
   compact?: boolean;
@@ -60,10 +92,10 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   channel,
   isFavorite,
   onToggleFavorite,
+  autoPlay = false,
+  onPlaybackStart,
   onPrevChannel,
   onNextChannel,
-  theaterMode = false,
-  onToggleTheater,
   multiviewActive = false,
   onToggleMultiview,
   compact = false,
@@ -77,11 +109,19 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const hideTimerRef = useRef<number | null>(null);
 
-  const [streamState, setStreamState] = useState<StreamState>('loading');
+  const [hasStarted, setHasStarted] = useState<boolean>(autoPlay);
+  const [streamState, setStreamState] = useState<StreamState>(autoPlay ? 'loading' : 'idle');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [proxyAvailable, setProxyAvailable] = useState<boolean>(false);
   const [useProxy, setUseProxy] = useState<boolean>(false);
   const [retryToken, setRetryToken] = useState<number>(0);
+
+  // Sync external autoPlay activation (e.g. when user selects a channel from dropdown)
+  useEffect(() => {
+    if (autoPlay && !hasStarted) {
+      setHasStarted(true);
+    }
+  }, [autoPlay, hasStarted]);
 
   useEffect(() => {
     let active = true;
@@ -152,7 +192,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       if (streamState === 'playing' && !showQualityMenu) {
         setControlsVisible(false);
       }
-    }, 3200);
+    }, 2800);
   }, [streamState, showQualityMenu]);
 
   useEffect(() => {
@@ -161,10 +201,27 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     };
   }, []);
 
-  // Main HLS playback lifecycle
+  const startPlayback = useCallback(() => {
+    setHasStarted(true);
+    onPlaybackStart?.();
+    scheduleHideControls();
+  }, [onPlaybackStart, scheduleHideControls]);
+
+  // Main HLS playback lifecycle — only loads stream after user starts playback
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+
+    if (!hasStarted) {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      video.removeAttribute('src');
+      video.load();
+      setStreamState('idle');
+      return;
+    }
 
     let cancelled = false;
     setStreamState('loading');
@@ -180,13 +237,12 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       hlsRef.current = null;
     }
 
-    const attemptAutoPlay = async () => {
+    const attemptPlay = async () => {
       if (cancelled || !video) return;
       try {
         await video.play();
         if (!cancelled) setStreamState('playing');
       } catch {
-        // Browser blocked unmuted autoplay — fallback to muted autoplay so live video starts immediately
         if (cancelled || !video) return;
         video.muted = true;
         setIsMuted(true);
@@ -204,12 +260,12 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     if (isDirectVideo) {
       video.src = sourceUrl;
       video.onloadeddata = () => {
-        attemptAutoPlay();
+        attemptPlay();
       };
       video.onerror = () => {
         if (!cancelled) {
           setStreamState('error');
-          setErrorMessage('Video kaynağı yüklenemedi. Proxy modunu deneyebilir veya başka bir kanala geçebilirsiniz.');
+          setErrorMessage('Video kaynağı yüklenemedi.');
         }
       };
       return () => {
@@ -245,7 +301,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
           .sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
 
         setLevels(qualityList);
-        attemptAutoPlay();
+        attemptPlay();
       });
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
@@ -260,7 +316,6 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         if (cancelled || !data.fatal) return;
 
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && proxyAvailable && !useProxy) {
-          // Automatic CORS/network fallback to our server-side HLS proxy
           hls.destroy();
           hlsRef.current = null;
           setUseProxy(true);
@@ -275,11 +330,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         hls.destroy();
         hlsRef.current = null;
         setStreamState('error');
-        setErrorMessage(
-          useProxy || !proxyAvailable
-            ? 'Yayın kaynağı şu anda yanıt vermiyor veya geçici erişim kısıtlaması bulunuyor.'
-            : 'Yayın doğrudan açılamadı. Proxy bağlantısı ile tekrar deneyebilirsiniz.'
-        );
+        setErrorMessage('Yayın kaynağı şu anda yanıt vermiyor.');
       });
 
       return () => {
@@ -292,7 +343,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = sourceUrl;
       video.onloadedmetadata = () => {
-        attemptAutoPlay();
+        attemptPlay();
       };
       video.onerror = () => {
         if (cancelled) return;
@@ -311,22 +362,40 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     }
 
     setStreamState('error');
-    setErrorMessage('Tarayıcınız HLS canlı yayın formatını desteklemiyor.');
+    setErrorMessage('Tarayıcınız canlı yayın formatını desteklemiyor.');
     return () => {
       cancelled = true;
     };
-  }, [channel.streamUrl, useProxy, proxyAvailable, retryToken]);
+  }, [hasStarted, channel.streamUrl, useProxy, proxyAvailable, retryToken]);
 
-  // Listen for native fullscreen state changes
+  // Listen for native fullscreen state changes and unlock orientation on exit
   useEffect(() => {
     const handleFsChange = () => {
-      setIsFullscreen(document.fullscreenElement === containerRef.current);
+      const fsEl =
+        document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null })
+          .webkitFullscreenElement;
+      const active = fsEl === containerRef.current;
+      setIsFullscreen(active);
+      if (active) {
+        lockLandscapeOrientation();
+      } else {
+        unlockScreenOrientation();
+      }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
-    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+    };
   }, []);
 
   const togglePlay = useCallback(() => {
+    if (!hasStarted) {
+      startPlayback();
+      return;
+    }
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
@@ -339,7 +408,19 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       setStreamState('paused');
     }
     scheduleHideControls();
-  }, [scheduleHideControls]);
+  }, [hasStarted, startPlayback, scheduleHideControls]);
+
+  const handleVideoClick = useCallback(() => {
+    if (!hasStarted) {
+      startPlayback();
+      return;
+    }
+    if (!controlsVisible) {
+      scheduleHideControls();
+      return;
+    }
+    togglePlay();
+  }, [hasStarted, startPlayback, controlsVisible, scheduleHideControls, togglePlay]);
 
   const toggleMute = useCallback(() => {
     if (compact && onRequestAudioFocus && isMuted) {
@@ -365,33 +446,56 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     }
   };
 
-  const syncToLiveEdge = useCallback(() => {
-    const video = videoRef.current;
-    const hls = hlsRef.current;
-    if (!video) return;
-    if (hls && typeof hls.liveSyncPosition === 'number' && hls.liveSyncPosition > 0) {
-      video.currentTime = hls.liveSyncPosition;
-    } else if (video.seekable && video.seekable.length > 0) {
-      video.currentTime = video.seekable.end(video.seekable.length - 1);
-    }
-    if (video.paused) {
-      video.play().then(() => setStreamState('playing')).catch(() => undefined);
-    }
-  }, []);
-
+  // Fullscreen + automatic horizontal (landscape) rotation on mobile
   const toggleFullscreen = useCallback(async () => {
-    const el = containerRef.current;
+    const el = containerRef.current as WebkitFullscreenElement | null;
+    const video = videoRef.current as WebkitVideoElement | null;
     if (!el) return;
+
+    if (!hasStarted) {
+      setHasStarted(true);
+      onPlaybackStart?.();
+    }
+
+    const docWithWebkit = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+
     try {
-      if (document.fullscreenElement === el) {
-        await document.exitFullscreen();
+      const currentFs = document.fullscreenElement || docWithWebkit.webkitFullscreenElement;
+      if (currentFs === el) {
+        unlockScreenOrientation();
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (docWithWebkit.webkitExitFullscreen) {
+          await docWithWebkit.webkitExitFullscreen();
+        }
       } else {
-        await el.requestFullscreen();
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+          lockLandscapeOrientation();
+        } else if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+          lockLandscapeOrientation();
+        } else if (video?.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+          lockLandscapeOrientation();
+        }
       }
     } catch {
-      // fallback ignored
+      // Fallback for iOS Safari native fullscreen video
+      try {
+        if (video?.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+          lockLandscapeOrientation();
+        }
+      } catch {
+        // ignore
+      }
     }
-  }, []);
+    scheduleHideControls();
+  }, [hasStarted, onPlaybackStart, scheduleHideControls]);
 
   const togglePip = useCallback(async () => {
     const video = videoRef.current;
@@ -433,8 +537,6 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         toggleMute();
       } else if (e.key === 'f' || e.key === 'F') {
         toggleFullscreen();
-      } else if (e.key === 't' || e.key === 'T') {
-        onToggleTheater?.();
       } else if (e.key === 'ArrowUp' && onPrevChannel) {
         e.preventDefault();
         onPrevChannel();
@@ -445,88 +547,129 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [compact, togglePlay, toggleMute, toggleFullscreen, onToggleTheater, onPrevChannel, onNextChannel]);
+  }, [compact, togglePlay, toggleMute, toggleFullscreen, onPrevChannel, onNextChannel]);
 
-  const program = getCurrentAndNextProgram(channel);
+  const stageWidthClass = compact
+    ? 'w-full max-w-[min(100%,calc((100dvh-210px)*16/9))] mx-auto'
+    : 'w-full max-w-[min(100%,calc((100dvh-188px)*16/9))] mx-auto';
 
   return (
-    <div
-      ref={containerRef}
-      onMouseMove={scheduleHideControls}
-      onMouseLeave={() => {
-        if (streamState === 'playing' && !showQualityMenu) setControlsVisible(false);
-      }}
-      onClick={() => {
-        if (compact && onRequestAudioFocus && !isAudioFocused) {
-          onRequestAudioFocus();
-        }
-      }}
-      className={`relative aspect-video w-full bg-black rounded-xl overflow-hidden border select-none group ${
-        compact && isAudioFocused
-          ? 'border-[#E11D48]/70 max-w-[min(100%,calc((100dvh-160px)*16/9))] mx-auto'
-          : compact
-            ? 'border-white/[0.09] max-w-[min(100%,calc((100dvh-160px)*16/9))] mx-auto'
-            : 'border-white/[0.09] max-w-[min(100%,calc((100dvh-116px)*16/9))] mx-auto'
-      }`}
-    >
-      {/* Video Element */}
-      <video
-        ref={videoRef}
-        playsInline
-        onClick={togglePlay}
-        onDoubleClick={toggleFullscreen}
-        onPlay={() => setStreamState('playing')}
-        onPause={() => setStreamState((prev) => (prev === 'error' ? 'error' : 'paused'))}
-        onWaiting={() => setStreamState((prev) => (prev === 'error' ? 'error' : 'loading'))}
-        onPlaying={() => setStreamState('playing')}
-        className="w-full h-full object-contain bg-black cursor-pointer"
-      />
-
-      {/* Loading / Standby Backdrop */}
-      {streamState === 'loading' && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#08090C]">
-          <img
-            src={STAGE_BACKDROP_IMG}
-            alt="Yayın stüdyosu hazırlanıyor"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-35"
+    <div className={`flex flex-col ${stageWidthClass}`}>
+      {/* Live Channel Logo Strip — Positioned Cleanly ABOVE the Live Video */}
+      <div className="flex items-center justify-between gap-3 mb-2 px-0.5 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <ChannelMark
+            shortCode={channel.shortCode}
+            accentHex={channel.accentHex}
+            size={compact ? 'sm' : 'md'}
+            active
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/70 to-[#08090C]/50" />
-          <div className="relative z-10 flex flex-col items-center text-center px-6">
-            <div className="w-11 h-11 rounded-full border-2 border-white/15 border-t-[#E11D48] animate-spin mb-4" />
-            <p className="font-display text-lg font-semibold text-white">
-              {channel.name} bağlanıyor
-            </p>
-            <p className="text-xs text-white/60 mt-1">
-              {useProxy ? 'Proxy akışı üzerinden bağlanılıyor' : 'Canlı HLS yayını yükleniyor'}
-            </p>
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+              {channel.name}
+            </h2>
+            {slotLabel && (
+              <span className="text-[11px] text-white/45 shrink-0">· {slotLabel}</span>
+            )}
+            {streamState === 'playing' && (
+              <span
+                className="w-2 h-2 rounded-full bg-[#E11D48] shrink-0"
+                title="Canlı yayında"
+                aria-label="Canlı yayında"
+              />
+            )}
           </div>
         </div>
-      )}
 
-      {/* Error Recovery Overlay */}
-      {streamState === 'error' && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#08090C] px-6 text-center">
-          <img
-            src={STAGE_BACKDROP_IMG}
-            alt="Yayın kesintisi arka planı"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-20"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/85 to-[#08090C]/75" />
-          <div className="relative z-10 max-w-md flex flex-col items-center">
-            <ShieldAlert className="w-9 h-9 text-[#E11D48] mb-3" />
-            <h3 className="font-display text-lg font-semibold text-white">
-              {channel.name} yayınına ulaşılamadı
-            </h3>
-            <p className="text-sm text-white/65 mt-1.5 leading-relaxed">
-              {errorMessage}
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
+        <button
+          type="button"
+          onClick={() => onToggleFavorite(channel.id)}
+          aria-label={isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+          title={isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+          className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+            isFavorite
+              ? 'bg-[#E11D48]/15 border-[#E11D48]/45 text-[#FB7185]'
+              : 'bg-white/[0.04] border-white/[0.1] text-white/65 hover:text-white hover:bg-white/[0.08]'
+          }`}
+        >
+          <Star className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
+        </button>
+      </div>
+
+      {/* 16:9 Live Video Container — Clean, Zero Unnecessary Text Overlays */}
+      <div
+        ref={containerRef}
+        onMouseMove={scheduleHideControls}
+        onMouseLeave={() => {
+          if (streamState === 'playing' && !showQualityMenu) setControlsVisible(false);
+        }}
+        onClick={() => {
+          if (compact && onRequestAudioFocus && !isAudioFocused) {
+            onRequestAudioFocus();
+          }
+        }}
+        className={`relative bg-black overflow-hidden select-none group ${
+          isFullscreen
+            ? 'w-screen h-dvh rounded-none border-0'
+            : `aspect-video w-full rounded-xl border ${
+                compact && isAudioFocused ? 'border-[#E11D48]/70' : 'border-white/[0.09]'
+              }`
+        }`}
+      >
+        {/* Video Element */}
+        <video
+          ref={videoRef}
+          playsInline
+          onClick={handleVideoClick}
+          onDoubleClick={toggleFullscreen}
+          onPlay={() => setStreamState('playing')}
+          onPause={() => setStreamState((prev) => (prev === 'error' || prev === 'idle' ? prev : 'paused'))}
+          onWaiting={() => setStreamState((prev) => (prev === 'error' || prev === 'idle' ? prev : 'loading'))}
+          onPlaying={() => setStreamState('playing')}
+          className="w-full h-full object-contain bg-black cursor-pointer"
+        />
+
+        {/* Initial Standby Overlay (No Autoplay on Page Load) */}
+        {streamState === 'idle' && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#08090C]">
+            <img
+              src={STAGE_BACKDROP_IMG}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-35"
+            />
+            <div className="absolute inset-0 bg-black/50" />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                startPlayback();
+              }}
+              aria-label={`${channel.name} yayınını başlat`}
+              className="relative z-10 w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white flex items-center justify-center shadow-2xl shadow-black/70 transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+            >
+              <Play className="w-7 h-7 sm:w-8 sm:h-8 fill-current ml-1" />
+            </button>
+          </div>
+        )}
+
+        {/* Minimal Loading Spinner (No Text Clutter Over Stream) */}
+        {streamState === 'loading' && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/55 pointer-events-none">
+            <div className="w-10 h-10 rounded-full border-2 border-white/20 border-t-[#E11D48] animate-spin" />
+          </div>
+        )}
+
+        {/* Compact Error Recovery Overlay */}
+        {streamState === 'error' && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#08090C]/95 px-6 text-center">
+            <ShieldAlert className="w-8 h-8 text-[#E11D48] mb-2.5" />
+            <p className="text-sm text-white/85 font-medium">{errorMessage}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 mt-4">
               <button
                 type="button"
                 onClick={() => setRetryToken((t) => t + 1)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#BE123C] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#E11D48] hover:bg-[#BE123C] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Tekrar Dene
@@ -538,295 +681,183 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
                     setUseProxy((p) => !p);
                     setRetryToken((t) => t + 1);
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white/90 bg-white/10 hover:bg-white/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white/90 bg-white/10 hover:bg-white/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {useProxy ? 'Doğrudan Bağlan' : 'Proxy ile Dene'}
+                  {useProxy ? 'Doğrudan' : 'Proxy'}
                 </button>
               )}
               {onNextChannel && (
                 <button
                   type="button"
                   onClick={onNextChannel}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white/80 hover:text-white border border-white/15 hover:border-white/30 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white/80 hover:text-white border border-white/15 hover:border-white/30 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  Sonraki Kanal
+                  Sonraki
                   <SkipForward className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Top Scrim & Channel Info HUD */}
-      <div
-        className={`absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 sm:px-5 pt-4 pb-10 transition-opacity duration-200 ${
-          controlsVisible || streamState !== 'playing' ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <ChannelMark
-              shortCode={channel.shortCode}
-              accentHex={channel.accentHex}
-              size={compact ? 'sm' : 'md'}
-              active
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="font-mono-tabular text-xs text-white/55 shrink-0">
-                  {channel.number}
-                </span>
-                <h2 className="font-display text-base sm:text-lg font-semibold text-white truncate">
-                  {channel.name}
-                </h2>
-                {slotLabel && (
-                  <span className="text-xs text-white/60 shrink-0">· {slotLabel}</span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 text-xs text-white/65 truncate mt-0.5">
-                <span className="truncate">{program.current.title}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular shrink-0">{activeResolution}</span>
-                {useProxy && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0">Proxy</span>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {streamState === 'playing' && (
-              <button
-                type="button"
-                onClick={syncToLiveEdge}
-                title="Canlı yayın ucuna senkronize et"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white bg-black/55 hover:bg-black/75 border border-white/15 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Radio className="w-3.5 h-3.5 text-[#E11D48]" />
-                Canlı
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(channel.id)}
-              aria-label={isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle'}
-              title={isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle'}
-              className={`p-2 rounded-md border transition-colors cursor-pointer ${
-                isFavorite
-                  ? 'bg-[#E11D48]/20 border-[#E11D48]/50 text-[#FB7185]'
-                  : 'bg-black/50 border-white/15 text-white/80 hover:text-white hover:bg-black/70'
-              }`}
-            >
-              <Star className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom Controls Scrim */}
-      <div
-        className={`absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 sm:px-5 pt-12 pb-3.5 transition-opacity duration-200 ${
-          controlsVisible || streamState !== 'playing' ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3">
-          {/* Left Transport Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            {onPrevChannel && !compact && (
-              <button
-                type="button"
-                onClick={onPrevChannel}
-                aria-label="Önceki kanal"
-                title="Önceki kanal (↑)"
-                className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-              >
-                <SkipBack className="w-4 h-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={streamState === 'playing' ? 'Duraklat' : 'Oynat'}
-              title={streamState === 'playing' ? 'Duraklat (Boşluk)' : 'Oynat (Boşluk)'}
-              className="p-2 text-white bg-white/12 hover:bg-white/20 rounded-lg transition-colors cursor-pointer"
-            >
-              {streamState === 'playing' ? (
-                <Pause className="w-4 h-4 fill-current" />
-              ) : (
-                <Play className="w-4 h-4 fill-current" />
-              )}
-            </button>
-
-            {onNextChannel && !compact && (
-              <button
-                type="button"
-                onClick={onNextChannel}
-                aria-label="Sonraki kanal"
-                title="Sonraki kanal (↓)"
-                className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-              >
-                <SkipForward className="w-4 h-4" />
-              </button>
-            )}
-
-            {/* Volume Group */}
-            <div className="flex items-center gap-2 ml-1">
-              <button
-                type="button"
-                onClick={toggleMute}
-                aria-label={isMuted ? 'Sesi aç' : 'Sesi kapat'}
-                title={isMuted ? 'Sesi aç (M)' : 'Sesi kapat (M)'}
-                className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-              >
-                {isMuted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              {!compact && (
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={isMuted ? 0 : volume}
-                  onChange={handleVolumeChange}
-                  aria-label="Ses düzeyi"
-                  className="tv-range w-20 sm:w-24 hidden sm:block"
-                />
-              )}
-            </div>
-          </div>
-
-          {/* Right Utility Controls */}
-          <div className="flex items-center gap-1 sm:gap-1.5 relative">
-            {/* Quality Selector */}
-            {levels.length > 1 && (
-              <div className="relative">
+        {/* Minimal Bottom Icon Controls — Auto-Hides During Live Playback */}
+        <div
+          className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 sm:px-4 pt-10 pb-2.5 transition-opacity duration-200 ${
+            controlsVisible || streamState === 'paused' || streamState === 'idle'
+              ? 'opacity-100'
+              : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            {/* Left Transport Controls */}
+            <div className="flex items-center gap-1">
+              {onPrevChannel && !compact && (
                 <button
                   type="button"
-                  onClick={() => setShowQualityMenu((v) => !v)}
-                  aria-label="Yayın kalitesi"
-                  title="Yayın kalitesi"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono-tabular text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  onClick={onPrevChannel}
+                  aria-label="Önceki kanal"
+                  className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{selectedLevel === -1 ? `Oto (${activeResolution})` : activeResolution}</span>
+                  <SkipBack className="w-4 h-4" />
                 </button>
-                {showQualityMenu && (
-                  <div className="absolute right-0 bottom-full mb-2 w-40 bg-[#111318] border border-white/12 rounded-lg py-1 shadow-2xl z-30">
-                    <button
-                      type="button"
-                      onClick={() => handleQualitySelect(-1)}
-                      className={`w-full text-left px-3 py-1.5 text-xs transition-colors cursor-pointer flex items-center justify-between ${
-                        selectedLevel === -1
-                          ? 'text-white bg-white/10 font-medium'
-                          : 'text-white/70 hover:text-white hover:bg-white/5'
-                      }`}
-                    >
-                      <span>Otomatik</span>
-                      <span className="font-mono-tabular text-[11px] text-white/50">Oto</span>
-                    </button>
-                    {levels.map((lvl) => (
+              )}
+
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={streamState === 'playing' ? 'Duraklat' : 'Oynat'}
+                className="p-2 text-white bg-white/15 hover:bg-white/25 rounded-lg transition-colors cursor-pointer"
+              >
+                {streamState === 'playing' ? (
+                  <Pause className="w-4 h-4 fill-current" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current" />
+                )}
+              </button>
+
+              {onNextChannel && !compact && (
+                <button
+                  type="button"
+                  onClick={onNextChannel}
+                  aria-label="Sonraki kanal"
+                  className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+              )}
+
+              {/* Volume Group */}
+              <div className="flex items-center gap-1.5 ml-0.5">
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={isMuted ? 'Sesi aç' : 'Sesi kapat'}
+                  className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+                >
+                  {isMuted || volume === 0 ? (
+                    <VolumeX className="w-4 h-4" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+                {!compact && (
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={isMuted ? 0 : volume}
+                    onChange={handleVolumeChange}
+                    aria-label="Ses düzeyi"
+                    className="tv-range w-20 hidden sm:block"
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Right Utility Controls */}
+            <div className="flex items-center gap-1 relative">
+              {levels.length > 1 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowQualityMenu((v) => !v)}
+                    aria-label="Yayın kalitesi"
+                    className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-mono-tabular text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {selectedLevel === -1 ? activeResolution : activeResolution}
+                    </span>
+                  </button>
+                  {showQualityMenu && (
+                    <div className="absolute right-0 bottom-full mb-2 w-36 bg-[#111318] border border-white/12 rounded-lg py-1 shadow-2xl z-30">
                       <button
-                        key={lvl.index}
                         type="button"
-                        onClick={() => handleQualitySelect(lvl.index)}
-                        className={`w-full text-left px-3 py-1.5 text-xs font-mono-tabular transition-colors cursor-pointer flex items-center justify-between ${
-                          selectedLevel === lvl.index
+                        onClick={() => handleQualitySelect(-1)}
+                        className={`w-full text-left px-3 py-1.5 text-xs transition-colors cursor-pointer flex items-center justify-between ${
+                          selectedLevel === -1
                             ? 'text-white bg-white/10 font-medium'
                             : 'text-white/70 hover:text-white hover:bg-white/5'
                         }`}
                       >
-                        <span>{lvl.label}</span>
-                        {lvl.bitrate > 0 && (
-                          <span className="text-[10px] text-white/45">
-                            {(lvl.bitrate / 1000000).toFixed(1)} Mbps
-                          </span>
-                        )}
+                        <span>Otomatik</span>
                       </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+                      {levels.map((lvl) => (
+                        <button
+                          key={lvl.index}
+                          type="button"
+                          onClick={() => handleQualitySelect(lvl.index)}
+                          className={`w-full text-left px-3 py-1.5 text-xs font-mono-tabular transition-colors cursor-pointer flex items-center justify-between ${
+                            selectedLevel === lvl.index
+                              ? 'text-white bg-white/10 font-medium'
+                              : 'text-white/70 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          <span>{lvl.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
-            {/* Direct/Proxy switch */}
-            {!compact && proxyAvailable && (
+              {!compact && onToggleMultiview && (
+                <button
+                  type="button"
+                  onClick={onToggleMultiview}
+                  aria-label="Çoklu ekran modu"
+                  title={multiviewActive ? 'Tek ekrana dön' : 'Çoklu ekran'}
+                  className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                    multiviewActive
+                      ? 'text-white bg-[#E11D48]'
+                      : 'text-white/85 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <Columns2 className="w-4 h-4" />
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => {
-                  setUseProxy((p) => !p);
-                  setRetryToken((t) => t + 1);
-                }}
-                title={useProxy ? 'Doğrudan akışa geç' : 'Proxy akışına geç'}
-                className="hidden md:inline-flex items-center px-2.5 py-1.5 text-xs text-white/75 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                onClick={togglePip}
+                aria-label="Pencere içinde pencere"
+                className="hidden sm:inline-flex p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
               >
-                {useProxy ? 'Proxy Açık' : 'Doğrudan'}
+                <PictureInPicture2 className="w-4 h-4" />
               </button>
-            )}
 
-            {/* Multiview toggle */}
-            {!compact && onToggleMultiview && (
+              {/* Fullscreen + Landscape Orientation Lock */}
               <button
                 type="button"
-                onClick={onToggleMultiview}
-                aria-label="Çoklu ekran modu"
-                title={multiviewActive ? 'Tek ekrana dön' : '2 Kanal Yan Yana İzle'}
-                className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                  multiviewActive
-                    ? 'text-white bg-[#E11D48]'
-                    : 'text-white/85 hover:text-white hover:bg-white/10'
-                }`}
+                onClick={toggleFullscreen}
+                aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Yatay tam ekran'}
+                title={isFullscreen ? 'Tam ekrandan çık (F)' : 'Yatay tam ekran (F)'}
+                className="p-2 text-white bg-white/15 hover:bg-white/25 rounded-lg transition-colors cursor-pointer"
               >
-                <Columns2 className="w-4 h-4" />
+                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
               </button>
-            )}
-
-            {/* Theater mode */}
-            {!compact && onToggleTheater && (
-              <button
-                type="button"
-                onClick={onToggleTheater}
-                aria-label="Sinema modu"
-                title={theaterMode ? 'Standart görünüm (T)' : 'Sinema modu (T)'}
-                className={`hidden lg:inline-flex p-2 rounded-lg transition-colors cursor-pointer ${
-                  theaterMode
-                    ? 'text-white bg-white/20'
-                    : 'text-white/85 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                <RectangleHorizontal className="w-4 h-4" />
-              </button>
-            )}
-
-            {/* Picture in Picture */}
-            <button
-              type="button"
-              onClick={togglePip}
-              aria-label="Pencere içinde pencere"
-              title="Pencere içinde pencere (PiP)"
-              className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-            >
-              <PictureInPicture2 className="w-4 h-4" />
-            </button>
-
-            {/* Fullscreen */}
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
-              title={isFullscreen ? 'Tam ekrandan çık (F)' : 'Tam ekran (F)'}
-              className="p-2 text-white/85 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-            >
-              {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            </button>
+            </div>
           </div>
         </div>
       </div>
