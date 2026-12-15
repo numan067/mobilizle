@@ -52,7 +52,10 @@ export const ChannelDropdown: React.FC<ChannelDropdownProps> = ({
     document.addEventListener('keydown', handleEscape);
 
     const raf = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
+      // Only auto-focus search input on desktop pointer devices so mobile screens don't zoom or jump
+      if (window.matchMedia('(pointer: fine)').matches) {
+        inputRef.current?.focus();
+      }
       activeRowRef.current?.scrollIntoView({ block: 'nearest' });
     });
 
@@ -93,12 +96,12 @@ export const ChannelDropdown: React.FC<ChannelDropdownProps> = ({
         />
       </button>
 
-      {/* Excel-style Downward Dropdown Combobox List */}
+      {/* Excel-style Downward Dropdown Combobox List — Viewport-Clamped on Mobile */}
       {open && (
         <div
           role="listbox"
           aria-label={label}
-          className="absolute left-0 top-full mt-2 w-72 sm:w-80 bg-[#101218] border border-white/[0.15] rounded-lg shadow-2xl z-50 overflow-hidden"
+          className="fixed inset-x-3 top-14 mt-1 sm:inset-x-auto sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:top-full sm:mt-2 sm:w-80 bg-[#101218] border border-white/[0.15] rounded-lg shadow-2xl z-50 overflow-hidden"
         >
           {/* Compact Excel Filter Bar */}
           <div className="p-2 border-b border-white/[0.08] bg-[#0B0D12]">
@@ -111,7 +114,7 @@ export const ChannelDropdown: React.FC<ChannelDropdownProps> = ({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Ara..."
                 aria-label={`${label} içinde ara`}
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs text-white bg-[#141720] border border-white/[0.1] rounded placeholder:text-white/35 focus:outline-none focus:border-white/30"
+                className="w-full pl-8 pr-2.5 py-1.5 text-base sm:text-xs text-white bg-[#141720] border border-white/[0.1] rounded placeholder:text-white/35 focus:outline-none focus:border-white/30"
               />
             </div>
           </div>

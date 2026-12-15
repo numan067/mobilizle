@@ -15,6 +15,7 @@ import {
   Columns2,
   ShieldAlert,
   Star,
+  Scan,
 } from 'lucide-react';
 import type { Channel, QualityLevel, StreamState } from '../types/tv';
 import { STAGE_BACKDROP_IMG } from '../data/channels';
@@ -49,15 +50,22 @@ type WebkitVideoElement = HTMLVideoElement & {
   webkitEnterFullscreen?: () => void;
 };
 
-function lockLandscapeOrientation() {
+async function lockLandscapeOrientation(): Promise<boolean> {
   try {
     const orientation = window.screen?.orientation as OrientationWithLock | undefined;
     if (orientation?.lock) {
-      orientation.lock('landscape').catch(() => undefined);
+      try {
+        await orientation.lock('landscape');
+        return true;
+      } catch {
+        await orientation.lock('landscape-primary');
+        return true;
+      }
     }
   } catch {
     // Ignore on browsers that do not support orientation lock
   }
+  return false;
 }
 
 function unlockScreenOrientation() {
@@ -152,6 +160,9 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
   });
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState<boolean>(false);
+  const [forceCssLandscape, setForceCssLandscape] = useState<boolean>(false);
+  const [fillScreen, setFillScreen] = useState<boolean>(true);
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
   const [levels, setLevels] = useState<QualityLevel[]>([]);
   const [selectedLevel, setSelectedLevel] = useState<number>(-1);
@@ -376,11 +387,13 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
         (document as Document & { webkitFullscreenElement?: Element | null })
           .webkitFullscreenElement;
       const active = fsEl === containerRef.current;
-      setIsFullscreen(active);
-      if (active) {
-        lockLandscapeOrientation();
-      } else {
+      if (!active) {
+        setIsFullscreen(false);
+        setIsPseudoFullscreen(false);
+        setForceCssLandscape(false);
         unlockScreenOrientation();
+      } else {
+        setIsFullscreen(true);
       }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
@@ -390,6 +403,22 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       document.removeEventListener('webkitfullscreenchange', handleFsChange);
     };
   }, []);
+
+  // Automatically clear CSS rotation fallback if device physically rotates to landscape
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const syncOrientation = () => {
+      if (window.innerWidth >= window.innerHeight) {
+        setForceCssLandscape(false);
+      }
+    };
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+    };
+  }, [isFullscreen]);
 
   const togglePlay = useCallback(() => {
     if (!hasStarted) {
@@ -446,7 +475,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
     }
   };
 
-  // Fullscreen + automatic horizontal (landscape) rotation on mobile
+  // Fullscreen + automatic horizontal (landscape) rotation & full-screen fill on mobile
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current as WebkitFullscreenElement | null;
     const video = videoRef.current as WebkitVideoElement | null;
@@ -462,40 +491,75 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
       webkitExitFullscreen?: () => Promise<void> | void;
     };
 
-    try {
-      const currentFs = document.fullscreenElement || docWithWebkit.webkitFullscreenElement;
-      if (currentFs === el) {
-        unlockScreenOrientation();
-        if (document.exitFullscreen) {
-          await document.exitFullscreen();
-        } else if (docWithWebkit.webkitExitFullscreen) {
-          await docWithWebkit.webkitExitFullscreen();
-        }
-      } else {
-        if (el.requestFullscreen) {
-          await el.requestFullscreen();
-          lockLandscapeOrientation();
-        } else if (el.webkitRequestFullscreen) {
-          await el.webkitRequestFullscreen();
-          lockLandscapeOrientation();
-        } else if (video?.webkitEnterFullscreen) {
-          video.webkitEnterFullscreen();
-          lockLandscapeOrientation();
-        }
-      }
-    } catch {
-      // Fallback for iOS Safari native fullscreen video
+    const currentFs = document.fullscreenElement || docWithWebkit.webkitFullscreenElement;
+    if (currentFs === el || isPseudoFullscreen) {
+      unlockScreenOrientation();
+      setIsPseudoFullscreen(false);
+      setForceCssLandscape(false);
+      setIsFullscreen(false);
       try {
-        if (video?.webkitEnterFullscreen) {
-          video.webkitEnterFullscreen();
-          lockLandscapeOrientation();
+        if (currentFs === el) {
+          if (document.exitFullscreen) {
+            await document.exitFullscreen();
+          } else if (docWithWebkit.webkitExitFullscreen) {
+            await docWithWebkit.webkitExitFullscreen();
+          }
         }
       } catch {
         // ignore
       }
+      scheduleHideControls();
+      return;
     }
+
+    let enteredNative = false;
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen({ navigationUI: 'hide' });
+        enteredNative = true;
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        enteredNative = true;
+      }
+    } catch {
+      enteredNative = false;
+    }
+
+    if (enteredNative) {
+      setIsFullscreen(true);
+      const locked = await lockLandscapeOrientation();
+      window.setTimeout(() => {
+        if (!locked && window.innerHeight > window.innerWidth) {
+          setForceCssLandscape(true);
+        } else if (window.innerHeight > window.innerWidth) {
+          // Even if lock resolved, double-check viewport actually rotated
+          setForceCssLandscape(true);
+        } else {
+          setForceCssLandscape(false);
+        }
+      }, 220);
+    } else if (video?.webkitEnterFullscreen) {
+      try {
+        video.webkitEnterFullscreen();
+        void lockLandscapeOrientation();
+      } catch {
+        setIsPseudoFullscreen(true);
+        setIsFullscreen(true);
+        if (window.innerHeight > window.innerWidth) {
+          setForceCssLandscape(true);
+        }
+      }
+    } else {
+      // Fallback full-viewport horizontal stage when native Fullscreen API is unavailable
+      setIsPseudoFullscreen(true);
+      setIsFullscreen(true);
+      if (window.innerHeight > window.innerWidth) {
+        setForceCssLandscape(true);
+      }
+    }
+
     scheduleHideControls();
-  }, [hasStarted, onPlaybackStart, scheduleHideControls]);
+  }, [hasStarted, isPseudoFullscreen, onPlaybackStart, scheduleHideControls]);
 
   const togglePip = useCallback(async () => {
     const video = videoRef.current;
@@ -608,14 +672,24 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
             onRequestAudioFocus();
           }
         }}
-        className={`relative bg-black overflow-hidden select-none group ${
+        className={`player-fs-stage relative bg-black overflow-hidden select-none group ${
           isFullscreen
-            ? 'w-screen h-dvh rounded-none border-0'
+            ? isPseudoFullscreen
+              ? 'fixed inset-0 z-[100] w-screen h-dvh rounded-none border-0'
+              : 'w-screen h-dvh rounded-none border-0'
             : `aspect-video w-full rounded-xl border ${
                 compact && isAudioFocused ? 'border-[#E11D48]/70' : 'border-white/[0.09]'
               }`
         }`}
       >
+        {/* Inner Stage — Rotates 90deg to Fill Portrait Phone Horizontally if OS Lock Is Blocked */}
+        <div
+          className={
+            isFullscreen && forceCssLandscape
+              ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rotate-90 w-[100dvh] h-[100vw] bg-black overflow-hidden'
+              : 'relative w-full h-full'
+          }
+        >
         {/* Video Element */}
         <video
           ref={videoRef}
@@ -626,7 +700,9 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
           onPause={() => setStreamState((prev) => (prev === 'error' || prev === 'idle' ? prev : 'paused'))}
           onWaiting={() => setStreamState((prev) => (prev === 'error' || prev === 'idle' ? prev : 'loading'))}
           onPlaying={() => setStreamState('playing')}
-          className="w-full h-full object-contain bg-black cursor-pointer"
+          className={`w-full h-full bg-black cursor-pointer ${
+            isFullscreen && fillScreen ? 'object-cover' : 'object-contain'
+          }`}
         />
 
         {/* Initial Standby Overlay (No Autoplay on Page Load) */}
@@ -847,6 +923,26 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
                 <PictureInPicture2 className="w-4 h-4" />
               </button>
 
+              {/* Edge-to-Edge Fill vs Fit Toggle while in Fullscreen */}
+              {isFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFillScreen((f) => !f);
+                    scheduleHideControls();
+                  }}
+                  aria-label={fillScreen ? 'Orijinal orana sığdır' : 'Ekranı tamamen kapla'}
+                  title={fillScreen ? 'Orijinal oran' : 'Ekranı kapla'}
+                  className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                    fillScreen
+                      ? 'text-white bg-[#E11D48]'
+                      : 'text-white/85 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <Scan className="w-4 h-4" />
+                </button>
+              )}
+
               {/* Fullscreen + Landscape Orientation Lock */}
               <button
                 type="button"
@@ -859,6 +955,7 @@ export const HlsPlayer: React.FC<HlsPlayerProps> = ({
               </button>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>
